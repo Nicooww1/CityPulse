@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:17
+    image: imresamu/postgis:17-3.6-bookworm
     container_name: citypulse-db
     restart: unless-stopped
     environment:
