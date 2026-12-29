@@ -1,5 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
+from sqlalchemy import cast, func
+from geoalchemy2 import Geography, Geometry
 from geoalchemy2.elements import WKTElement
 
 from database import get_db
@@ -44,7 +46,15 @@ def create_place(place_data: PlaceCreate, db: Session = Depends(get_db)):
 
 @router.get("/")
 def get_places(db: Session = Depends(get_db)):
-    places = db.query(Place).all()
+    latitude = func.ST_Y(
+        cast(Place.location, Geometry(srid=4326))
+    ).label("latitude")
+
+    longitude = func.ST_X(
+        cast(Place.location, Geometry(srid=4326))
+    ).label("longitude")
+
+    places = db.query(Place, latitude, longitude).all()
 
     return [
         {
@@ -52,25 +62,88 @@ def get_places(db: Session = Depends(get_db)):
             "name": place.name,
             "description": place.description,
             "category": place.category,
-            "address": place.address
+            "address": place.address,
+            "latitude": lat,
+            "longitude": lon
         }
-        for place in places
+        for place, lat, lon in places
+    ]
+
+
+@router.get("/nearby")
+def get_nearby_places(
+    latitude: float = Query(..., ge=-90, le=90),
+    longitude: float = Query(..., ge=-180, le=180),
+    radius: float = Query(5000, gt=0, le=50000),
+    db: Session = Depends(get_db)
+):
+    user_location = cast(
+        WKTElement(
+            f"POINT({longitude} {latitude})",
+            srid=4326
+        ),
+        Geography(srid=4326)
+    )
+
+    distance = func.ST_Distance(
+        Place.location,
+        user_location
+    ).label("distance_meters")
+
+    results = (
+        db.query(Place, distance)
+        .filter(
+            func.ST_DWithin(
+                Place.location,
+                user_location,
+                radius
+            )
+        )
+        .order_by(distance)
+        .all()
+    )
+
+    return [
+        {
+            "id": place.id,
+            "name": place.name,
+            "category": place.category,
+            "address": place.address,
+            "distance_meters": round(distance_value, 2)
+        }
+        for place, distance_value in results
     ]
 
 
 @router.get("/{place_id}")
 def get_place(place_id: int, db: Session = Depends(get_db)):
-    place = db.query(Place).filter(Place.id == place_id).first()
+    latitude = func.ST_Y(
+        cast(Place.location, Geometry(srid=4326))
+    ).label("latitude")
 
-    if not place:
+    longitude = func.ST_X(
+        cast(Place.location, Geometry(srid=4326))
+    ).label("longitude")
+
+    result = (
+        db.query(Place, latitude, longitude)
+        .filter(Place.id == place_id)
+        .first()
+    )
+
+    if not result:
         raise HTTPException(status_code=404, detail="Place not found")
+
+    place, lat, lon = result
 
     return {
         "id": place.id,
         "name": place.name,
         "description": place.description,
         "category": place.category,
-        "address": place.address
+        "address": place.address,
+        "latitude": lat,
+        "longitude": lon
     }
 
 @router.put("/{place_id}")
@@ -108,6 +181,7 @@ def update_place(
     db.refresh(place)
 
     return {"message": "Place updated successfully"}
+
 
 @router.delete("/{place_id}")
 def delete_place(place_id: int, db: Session = Depends(get_db)):
